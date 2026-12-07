@@ -1,0 +1,363 @@
+loadstring(game:HttpGet("https://flowauth.net/v1/loaders/ed07865170d2efeac8784ee02dc75ad8.lua"))()
+--[[ ZERO FPS BOOST
+  • FPS буст (убирает текстуры, декали, одежду/аксессуары, эффекты, тени, частицы)
+  • Скрыть игроков (полностью прячет других игроков + ники)
+  • 3D OFF (режим "пиксель": 3D-рендер выключен, максимум FPS)
+  • Счётчик FPS + пинг
+  • Anti-AFK
+]]
+
+local Players    = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Lighting   = game:GetService("Lighting")
+local UIS        = game:GetService("UserInputService")
+local VU         = game:GetService("VirtualUser")
+local CoreGui    = game:GetService("CoreGui")
+local Stats      = game:GetService("Stats")
+local LP         = Players.LocalPlayer
+
+-- убираем старую копию
+if getgenv and getgenv().ZeroFPS_Cleanup then pcall(getgenv().ZeroFPS_Cleanup) end
+
+------------------------------------------------------------------
+-- хранилище оригинальных значений (чтобы можно было вернуть всё назад)
+------------------------------------------------------------------
+local function newStore() return {props = {}, parents = {}} end
+local function setp(s, inst, prop, val)
+    local ok, old = pcall(function() return inst[prop] end)
+    if ok and old ~= val then
+        s.props[#s.props + 1] = {inst, prop, old}
+        pcall(function() inst[prop] = val end)
+    end
+end
+local function unparent(s, inst)
+    s.parents[#s.parents + 1] = {inst, inst.Parent}
+    pcall(function() inst.Parent = nil end)
+end
+local function restore(s)
+    for i = #s.props, 1, -1 do
+        local r = s.props[i]
+        pcall(function() r[1][r[2]] = r[3] end)
+    end
+    for i = #s.parents, 1, -1 do
+        local r = s.parents[i]
+        pcall(function() if r[2] then r[1].Parent = r[2] end end)
+    end
+    s.props, s.parents = {}, {}
+end
+
+local S, H = newStore(), newStore() -- S = буст, H = скрытие игроков
+local conns, state = {}, {boost = false, hide = false, off3d = false, afk = true}
+local oldQuality, oldTech
+
+------------------------------------------------------------------
+-- FPS BOOST
+------------------------------------------------------------------
+local function boostInst(v)
+    if v:IsA("Terrain") then return end
+    if v:IsA("BasePart") then
+        setp(S, v, "Material", Enum.Material.SmoothPlastic)
+        setp(S, v, "Reflectance", 0)
+        setp(S, v, "CastShadow", false)
+        if v:IsA("MeshPart") then
+            setp(S, v, "TextureID", "")
+            setp(S, v, "RenderFidelity", Enum.RenderFidelity.Performance)
+        end
+    elseif v:IsA("Decal") or v:IsA("Texture") then
+        setp(S, v, "Transparency", 1)
+    elseif v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Beam")
+        or v:IsA("Fire") or v:IsA("Smoke") or v:IsA("Sparkles") then
+        setp(S, v, "Enabled", false)
+    elseif v:IsA("Light") then
+        setp(S, v, "Enabled", false)
+    elseif v:IsA("PostEffect") then
+        setp(S, v, "Enabled", false)
+    elseif v:IsA("Atmosphere") then
+        setp(S, v, "Density", 0) setp(S, v, "Haze", 0) setp(S, v, "Glare", 0)
+    elseif v:IsA("Explosion") then
+        setp(S, v, "Visible", false)
+    elseif v:IsA("SurfaceAppearance") or v:IsA("Shirt") or v:IsA("Pants")
+        or v:IsA("ShirtGraphic") or v:IsA("CharacterMesh")
+        or v:IsA("Accessory") or v:IsA("Hat") then
+        unparent(S, v)
+    end
+end
+
+local function runBatch(root, fn, stillOn)
+    task.spawn(function()
+        local n = 0
+        for _, v in ipairs(root:GetDescendants()) do
+            if not stillOn() then return end
+            pcall(fn, v)
+            n += 1
+            if n % 400 == 0 then task.wait() end
+        end
+    end)
+end
+
+local function setBoost(on)
+    state.boost = on
+    for _, c in ipairs(conns.boost or {}) do c:Disconnect() end
+    conns.boost = {}
+
+    if on then
+        pcall(function() oldQuality = settings().Rendering.QualityLevel end)
+        pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
+        pcall(function() settings().Rendering.MeshPartDetailLevel = Enum.MeshPartDetailLevel.Level01 end)
+        pcall(function() if setfpscap then setfpscap(999) end end)
+        pcall(function() oldTech = gethiddenproperty(Lighting, "Technology") end)
+        pcall(function() sethiddenproperty(Lighting, "Technology", Enum.Technology.Legacy) end)
+
+        setp(S, Lighting, "GlobalShadows", false)
+        setp(S, Lighting, "FogEnd", 9e9)
+        setp(S, Lighting, "FogStart", 9e9)
+        setp(S, Lighting, "Brightness", 2)
+        setp(S, Lighting, "ShadowSoftness", 0)
+        setp(S, Lighting, "EnvironmentDiffuseScale", 0)
+        setp(S, Lighting, "EnvironmentSpecularScale", 0)
+
+        local T = workspace:FindFirstChildOfClass("Terrain")
+        if T then
+            setp(S, T, "WaterWaveSize", 0)
+            setp(S, T, "WaterWaveSpeed", 0)
+            setp(S, T, "WaterReflectance", 0)
+            pcall(function() sethiddenproperty(T, "Decoration", false) end)
+        end
+
+        runBatch(workspace, boostInst, function() return state.boost end)
+        runBatch(Lighting, boostInst, function() return state.boost end)
+        conns.boost[1] = workspace.DescendantAdded:Connect(function(v) task.defer(pcall, boostInst, v) end)
+        conns.boost[2] = Lighting.DescendantAdded:Connect(function(v) task.defer(pcall, boostInst, v) end)
+    else
+        restore(S)
+        pcall(function() if oldQuality then settings().Rendering.QualityLevel = oldQuality end end)
+        pcall(function() if oldTech then sethiddenproperty(Lighting, "Technology", oldTech) end end)
+        pcall(function() if setfpscap then setfpscap(60) end end)
+    end
+end
+
+------------------------------------------------------------------
+-- СКРЫТЬ ИГРОКОВ
+------------------------------------------------------------------
+local function ownerOf(v)
+    local m = v.Parent
+    while m and m ~= workspace do
+        if m:IsA("Model") then
+            local p = Players:GetPlayerFromCharacter(m)
+            if p then return p end
+        end
+        m = m.Parent
+    end
+end
+
+local function hideInst(v)
+    if v:IsA("BasePart") or v:IsA("Decal") or v:IsA("Texture") then
+        local p = ownerOf(v)
+        if p and p ~= LP then setp(H, v, "Transparency", 1) end
+    elseif v:IsA("Humanoid") then
+        local p = ownerOf(v)
+        if p and p ~= LP then
+            setp(H, v, "DisplayDistanceType", Enum.HumanoidDisplayDistanceType.None)
+        end
+    elseif v:IsA("BillboardGui") then
+        local p = ownerOf(v)
+        if p and p ~= LP then setp(H, v, "Enabled", false) end
+    end
+end
+
+local function setHide(on)
+    state.hide = on
+    for _, c in ipairs(conns.hide or {}) do c:Disconnect() end
+    conns.hide = {}
+    if on then
+        runBatch(workspace, hideInst, function() return state.hide end)
+        conns.hide[1] = workspace.DescendantAdded:Connect(function(v) task.defer(pcall, hideInst, v) end)
+    else
+        restore(H)
+    end
+end
+
+------------------------------------------------------------------
+-- 3D OFF (режим "пиксель")
+------------------------------------------------------------------
+local function set3D(on)
+    state.off3d = on
+    pcall(function() RunService:Set3dRenderingEnabled(not on) end)
+end
+
+------------------------------------------------------------------
+-- ANTI-AFK
+------------------------------------------------------------------
+local function setAFK(on)
+    state.afk = on
+    if conns.afk then conns.afk:Disconnect() conns.afk = nil end
+    if on then
+        conns.afk = LP.Idled:Connect(function()
+            pcall(function()
+                VU:CaptureController()
+                VU:ClickButton2(Vector2.new(0, 0))
+            end)
+        end)
+    end
+end
+
+task.spawn(function() -- доп. подстраховка раз в 4 минуты
+    while task.wait(240) do
+        if state.afk == nil then break end
+        if state.afk then
+            pcall(function()
+                VU:CaptureController()
+                VU:ClickButton2(Vector2.new(0, 0))
+            end)
+        end
+    end
+end)
+
+------------------------------------------------------------------
+-- GUI
+------------------------------------------------------------------
+local gui = Instance.new("ScreenGui")
+gui.Name, gui.ResetOnSpawn, gui.DisplayOrder = "ZeroFPS", false, 999
+pcall(function() gui.Parent = (gethui and gethui()) or CoreGui end)
+if not gui.Parent then gui.Parent = LP:WaitForChild("PlayerGui") end
+
+local ON_C, OFF_C = Color3.fromRGB(34, 170, 90), Color3.fromRGB(45, 45, 55)
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.fromOffset(230, 0)
+frame.AutomaticSize = Enum.AutomaticSize.Y
+frame.Position = UDim2.new(0, 20, 0.3, 0)
+frame.BackgroundColor3 = Color3.fromRGB(18, 18, 24)
+frame.BorderSizePixel = 0
+frame.Parent = gui
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 10)
+local stroke = Instance.new("UIStroke", frame)
+stroke.Color, stroke.Thickness = Color3.fromRGB(34, 170, 90), 1.5
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, 0, 0, 34)
+title.BackgroundTransparency = 1
+title.Font = Enum.Font.GothamBold
+title.TextSize = 14
+title.TextColor3 = Color3.new(1, 1, 1)
+title.Text = "ZERO FPS | ..."
+title.Parent = frame
+
+local minBtn = Instance.new("TextButton")
+minBtn.Size = UDim2.fromOffset(30, 26)
+minBtn.Position = UDim2.new(1, -34, 0, 4)
+minBtn.BackgroundColor3 = OFF_C
+minBtn.Text = "–"
+minBtn.Font = Enum.Font.GothamBold
+minBtn.TextSize = 16
+minBtn.TextColor3 = Color3.new(1, 1, 1)
+minBtn.BorderSizePixel = 0
+minBtn.Parent = frame
+Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 6)
+
+local body = Instance.new("Frame")
+body.Size = UDim2.new(1, 0, 0, 0)
+body.AutomaticSize = Enum.AutomaticSize.Y
+body.Position = UDim2.fromOffset(0, 34)
+body.BackgroundTransparency = 1
+body.Parent = frame
+local lay = Instance.new("UIListLayout", body)
+lay.Padding = UDim.new(0, 6)
+local pad = Instance.new("UIPadding", body)
+pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 8), UDim.new(0, 8)
+pad.PaddingBottom = UDim.new(0, 8)
+
+local function toggleBtn(text, default, cb)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1, 0, 0, 34)
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 13
+    b.TextColor3 = Color3.new(1, 1, 1)
+    b.BorderSizePixel = 0
+    b.AutoButtonColor = true
+    b.Parent = body
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+    local st = default
+    local function paint()
+        b.Text = text .. "  [" .. (st and "ON" or "OFF") .. "]"
+        b.BackgroundColor3 = st and ON_C or OFF_C
+    end
+    paint()
+    b.Activated:Connect(function() st = not st paint() cb(st) end)
+    return b
+end
+
+toggleBtn("🚀 FPS БУСТ", false, setBoost)
+toggleBtn("👻 Скрыть игроков", false, setHide)
+toggleBtn("⬛ 3D OFF (пиксель)", false, set3D)
+toggleBtn("🛡 Anti-AFK", true, setAFK)
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.new(1, 0, 0, 30)
+closeBtn.BackgroundColor3 = Color3.fromRGB(170, 40, 50)
+closeBtn.Text = "Закрыть и вернуть всё"
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 13
+closeBtn.TextColor3 = Color3.new(1, 1, 1)
+closeBtn.BorderSizePixel = 0
+closeBtn.Parent = body
+Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 8)
+
+minBtn.Activated:Connect(function() body.Visible = not body.Visible end)
+
+-- перетаскивание (мышь + тач)
+do
+    local dragging, dragStart, startPos
+    title.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            dragging, dragStart, startPos = true, i.Position, frame.Position
+            i.Changed:Connect(function()
+                if i.UserInputState == Enum.UserInputState.End then dragging = false end
+            end)
+        end
+    end)
+    conns.drag = UIS.InputChanged:Connect(function(i)
+        if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+            local d = i.Position - dragStart
+            frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+        end
+    end)
+end
+
+-- счётчик FPS + пинг
+do
+    local frames, last = 0, os.clock()
+    conns.fps = RunService.Heartbeat:Connect(function()
+        frames += 1
+        local t = os.clock()
+        if t - last >= 0.5 then
+            local fps = math.floor(frames / (t - last) + 0.5)
+            frames, last = 0, t
+            local ping = 0
+            pcall(function() ping = math.floor(Stats.Network.ServerStatsItem["Data Ping"]:GetValue()) end)
+            title.Text = ("ZERO FPS | %d FPS | %dms"):format(fps, ping)
+            title.TextColor3 = fps >= 50 and Color3.fromRGB(90, 255, 140)
+                or fps >= 30 and Color3.fromRGB(255, 220, 90)
+                or Color3.fromRGB(255, 90, 90)
+        end
+    end)
+end
+
+------------------------------------------------------------------
+-- выход / очистка
+------------------------------------------------------------------
+local function cleanup()
+    state.afk = nil
+    pcall(set3D, false)
+    pcall(setBoost, false)
+    pcall(setHide, false)
+    pcall(setAFK, false)
+    for k, c in pairs(conns) do
+        if typeof(c) == "RBXScriptConnection" then c:Disconnect() end
+    end
+    gui:Destroy()
+end
+closeBtn.Activated:Connect(cleanup)
+if getgenv then getgenv().ZeroFPS_Cleanup = cleanup end
+
+setAFK(true)
